@@ -519,7 +519,7 @@ class GitPublicationTests(unittest.TestCase):
             script = (
                 "import sys; from pathlib import Path; import bot; "
                 "result = bot._git(Path(sys.argv[1]), ['log', '-1', '--pretty=%s'], 10, check=True); "
-                "print(repr(result.stdout.strip()))"
+                "print(ascii(result.stdout.strip()))"
             )
             env = os.environ.copy()
             env.update({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
@@ -533,7 +533,7 @@ class GitPublicationTests(unittest.TestCase):
                 errors="strict",
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
-            self.assertEqual(completed.stdout.strip(), repr(message))
+            self.assertEqual(completed.stdout.strip(), ascii(message))
 
     def test_log_commit_excludes_other_staged_files_and_ignores_cwd(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -561,16 +561,19 @@ class GitPublicationTests(unittest.TestCase):
             show = subprocess.run(
                 ["git", "show", "--name-only", "--pretty=format:", "HEAD"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             )
             self.assertEqual(show.stdout.strip(), "run.log")
             staged = subprocess.run(
                 ["git", "diff", "--cached", "--name-only"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             )
             self.assertIn("notes.txt", staged.stdout.splitlines())
             message = subprocess.run(
                 ["git", "log", "-1", "--pretty=%s"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             )
             self.assertTrue(message.stdout.startswith("log: "))
 
@@ -604,12 +607,14 @@ class GitPublicationTests(unittest.TestCase):
             local = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             with patch.object(bot, "LOG_FILE", log):
                 bot.git_push_log()
             remote = subprocess.run(
                 ["git", "rev-parse", "master"],
                 cwd=bare, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             self.assertEqual(remote, local)
 
@@ -633,6 +638,7 @@ class GitPublicationTests(unittest.TestCase):
             published = subprocess.run(
                 ["git", "rev-parse", "master"],
                 cwd=bare, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             notes = repo / "notes.txt"
             notes.write_text("local only\n", encoding="utf-8")
@@ -647,6 +653,7 @@ class GitPublicationTests(unittest.TestCase):
             remote = subprocess.run(
                 ["git", "rev-parse", "master"],
                 cwd=bare, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             self.assertEqual(remote, published)
 
@@ -670,6 +677,7 @@ class GitPublicationTests(unittest.TestCase):
             published = subprocess.run(
                 ["git", "rev-parse", "master"],
                 cwd=bare, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             notes = repo / "notes.txt"
             notes.write_text("local only\n", encoding="utf-8")
@@ -688,14 +696,17 @@ class GitPublicationTests(unittest.TestCase):
             remote = subprocess.run(
                 ["git", "rev-parse", "master"],
                 cwd=bare, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             local = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             ).stdout.strip()
             committed = subprocess.run(
                 ["git", "show", "--name-only", "--pretty=format:", "HEAD"],
                 cwd=repo, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="strict",
             )
             self.assertEqual(committed.stdout.strip(), "run.log")
             self.assertNotEqual(local, published)

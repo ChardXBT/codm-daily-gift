@@ -346,6 +346,8 @@ def _git(repo: Path, args: list[str], timeout: int, *, check: bool) -> subproces
         check=check,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="strict",
         timeout=timeout,
     )
 
