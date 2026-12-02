@@ -12,6 +12,8 @@ from enum import Enum, IntEnum
 from pathlib import Path
 
 from dotenv import load_dotenv
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 STORE_URL = "https://store.callofdutymobile.com/en-ca/codm"
@@ -316,6 +318,11 @@ def one_line(result: str) -> str:
     return single or "error: empty result"
 
 
+def log_diagnostic(context: str, exc: BaseException) -> None:
+    """stdout diagnostic: exception text can carry a player id or store detail."""
+    print(f"diagnostic: {context}: {type(exc).__name__}")
+
+
 def log_result(result: str) -> None:
     single = one_line(result)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -548,7 +555,11 @@ class RunLock:
                     return False
                 try:
                     self.path.unlink()
-                except OSError:
+                except FileNotFoundError:
+                    # Another contender removed the stale lock first; retry creation.
+                    pass
+                except OSError as exc:
+                    log_diagnostic("stale run.lock could not be removed", exc)
                     return False
                 continue
             try:
@@ -567,7 +578,11 @@ class RunLock:
     def _age_seconds(self) -> float | None:
         try:
             return time.time() - self.path.stat().st_mtime
-        except OSError:
+        except FileNotFoundError:
+            # The holder can release the lock between reading it and this stat.
+            return None
+        except OSError as exc:
+            log_diagnostic("run.lock age unavailable", exc)
             return None
 
     def state(self) -> LockState:
@@ -636,13 +651,17 @@ class RunLock:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, ValueError):
+            # Ownership is unknown, so leave the lock for the next state check.
             return
         if not isinstance(raw, dict) or raw.get("pid") != os.getpid():
             return
         try:
             self.path.unlink()
-        except OSError:
+        except FileNotFoundError:
+            # Another process removed it after ownership was checked.
             pass
+        except OSError as exc:
+            log_diagnostic("run.lock release could not remove lock", exc)
 
 
 class LatchState(Enum):
@@ -827,10 +846,7 @@ def _visible_cards(cards) -> list:
     visible = []
     for index in range(cards.count()):
         item = cards.nth(index)
-        try:
-            shown = item.is_visible()
-        except Exception:
-            shown = False
+        shown = item.is_visible()
         if shown:
             visible.append(item)
     return visible
@@ -879,7 +895,8 @@ def dialog_shows_claimed(dialog) -> bool:
     whether it was redeemed just now or on an earlier run."""
     try:
         text = dialog.inner_text(timeout=1000)
-    except Exception:
+    except PlaywrightTimeoutError:
+        # The dialog can still be hydrating; callers poll it in bounded loops.
         return False
     lowered = text.lower()
     return SUCCESS_TEXT.lower() in lowered or (
@@ -892,7 +909,8 @@ def claim_confirmed(card, dialog) -> bool:
     try:
         if is_claimed(card):
             return True
-    except Exception:
+    except PlaywrightError:
+        # The card can detach while the store re-renders; the dialog is independent proof.
         pass
     return dialog_shows_claimed(dialog)
 
@@ -902,7 +920,8 @@ def dialog_error(dialog) -> str | None:
     try:
         if prompt.count() and prompt.first.is_visible():
             return prompt.first.inner_text(timeout=1000).strip() or "unknown"
-    except Exception:
+    except PlaywrightError:
+        # The prompt can detach while the dialog re-renders; the caller polls again.
         pass
     return None
 
@@ -1046,8 +1065,8 @@ def run() -> RunResult:
                 # or the exception that says which step stalled.
                 try:
                     browser.close()
-                except Exception:
-                    pass
+                except PlaywrightError as exc:
+                    log_diagnostic("browser close failed", exc)
     except Exception as exc:
         # Name the step. "error: TimeoutError" alone never said
         # whether the store, the ID field, the card or the claim
