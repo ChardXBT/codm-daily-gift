@@ -42,13 +42,18 @@ def transitive_requirements(path: Path, seen: set[Path] | None = None) -> list[s
 
 
 class DocumentedDevelopmentSetupTests(unittest.TestCase):
-    def documented_requirement_files(self) -> list[Path]:
+    def development_section(self) -> str:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        return [ROOT / name for name in PIP_INSTALL.findall(readme)]
+        section = re.search(r"^## Development\s*\n(.*?)(?=^## |\Z)", readme, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(section, "README.md does not document a Development section")
+        return section.group(1)
 
-    def test_documented_install_path_includes_pytest(self):
-        files = self.documented_requirement_files()
-        self.assertTrue(files, "README.md does not document a pip requirements install")
+    def documented_requirement_files(self, text: str) -> list[Path]:
+        return [ROOT / name for name in PIP_INSTALL.findall(text)]
+
+    def test_documented_development_install_path_includes_pytest(self):
+        files = self.documented_requirement_files(self.development_section())
+        self.assertTrue(files, "README.md does not document a development requirements install")
         requirements = []
         for path in files:
             self.assertTrue(path.is_file(), f"documented requirements file is missing: {path.name}")
@@ -56,11 +61,11 @@ class DocumentedDevelopmentSetupTests(unittest.TestCase):
         self.assertIn("pytest", {canonical_name(entry) for entry in requirements})
 
     def test_readme_documents_the_pytest_command(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("python -m pytest -q", readme)
+        self.assertIn("python -m pytest -q", self.development_section())
 
     def test_documented_requirement_files_do_not_duplicate_a_package(self):
-        files = self.documented_requirement_files()
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        files = self.documented_requirement_files(readme)
         self.assertTrue(files, "README.md does not document a pip requirements install")
         for path in files:
             self.assertTrue(path.is_file(), f"documented requirements file is missing: {path.name}")
