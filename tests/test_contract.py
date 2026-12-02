@@ -504,6 +504,37 @@ class GitPublicationTests(unittest.TestCase):
         )
         return repo
 
+    def test_git_output_is_utf8_when_platform_default_is_not_utf8(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self._repo(root)
+            message = "log: unicode \u2603"
+            note = repo / "unicode.txt"
+            note.write_text("unicode\n", encoding="utf-8")
+            subprocess.run(["git", "add", "unicode.txt"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "commit", "-m", message],
+                cwd=repo, check=True, capture_output=True,
+            )
+            script = (
+                "import sys; from pathlib import Path; import bot; "
+                "result = bot._git(Path(sys.argv[1]), ['log', '-1', '--pretty=%s'], 10, check=True); "
+                "print(repr(result.stdout.strip()))"
+            )
+            env = os.environ.copy()
+            env.update({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+            completed = subprocess.run(
+                [sys.executable, "-c", script, str(repo)],
+                cwd=Path(__file__).resolve().parents[1],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="ascii",
+                errors="strict",
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.strip(), repr(message))
+
     def test_log_commit_excludes_other_staged_files_and_ignores_cwd(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
