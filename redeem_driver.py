@@ -37,7 +37,7 @@ STATUS = SESS / "status.json"
 
 
 def read_uid():
-    for line in (ROOT / ".env").read_text().splitlines():
+    for line in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines():
         if line.startswith("CODM_UID="):
             return line.split("=", 1)[1].strip()
     raise SystemExit("no CODM_UID in .env")
@@ -52,7 +52,7 @@ def write_status(**kw):
     _seq += 1
     d = {"seq": _seq, "ts": time.time()}
     d.update(kw)
-    STATUS.write_text(json.dumps(d, indent=1))
+    STATUS.write_text(json.dumps(d, indent=1), encoding="utf-8")
 
 
 def dump(page):
