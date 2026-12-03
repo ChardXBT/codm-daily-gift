@@ -92,12 +92,16 @@ def test_scanned_paths_exclude_fixture_data_and_secret_files():
     assert not privacy_guard.should_scan_path(Path("tests/fixtures/run-lock.json"))
     assert not privacy_guard.should_scan_path(Path(".env"))
     assert not privacy_guard.should_scan_path(Path(".env.local"))
+    assert not privacy_guard.should_scan_path(Path("accounts/player.txt"))
+    assert not privacy_guard.should_scan_path(Path("token.json"))
+    assert not privacy_guard.should_scan_path(Path("cookies.txt"))
+    assert not privacy_guard.should_scan_path(Path("wallet.key"))
     assert privacy_guard.should_scan_path(Path(".env.example"))
     assert privacy_guard.should_scan_path(Path("docs/example.md"))
     assert privacy_guard.should_scan_path(Path("tests/test_example.py"))
 
 
-def test_scan_repository_reads_tracked_prose_and_skips_fixture_data(tmp_path):
+def test_scan_repository_reads_untracked_prose_and_skips_fixture_data(tmp_path):
     synthetic = "5" * 12
     (tmp_path / "README.md").write_text(
         "evidence note with UID " + synthetic + "\n", encoding="utf-8"
@@ -108,7 +112,6 @@ def test_scan_repository_reads_tracked_prose_and_skips_fixture_data(tmp_path):
         "{\"created\": " + synthetic + "}\n", encoding="utf-8"
     )
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
 
     findings = privacy_guard.scan_repository(tmp_path)
 
@@ -120,4 +123,7 @@ def test_scan_repository_reads_tracked_prose_and_skips_fixture_data(tmp_path):
 def test_current_repository_prose_has_no_uid_like_numbers():
     findings = privacy_guard.scan_repository(Path(__file__).resolve().parents[1])
     locations = [(finding.path, finding.line, finding.column) for finding in findings]
-    assert locations == []
+    assert locations == [], (
+        "UID-like digit sequences found; remove them or add an explicit "
+        "same-line 'uid-guard: allow' exception for documented synthetic values"
+    )

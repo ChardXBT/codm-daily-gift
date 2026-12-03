@@ -1,8 +1,9 @@
 """UID publication guard used by tests/test_privacy_guard.py.
 
-The guard scans tracked UTF-8 text, rather than only Markdown, because copied
-log lines, test comments and Python docstrings can publish the same sensitive
-identifier. Machine fixture files under tests/fixtures and dotenv files are
+The guard scans tracked and untracked UTF-8 text that git does not ignore,
+rather than only Markdown, because copied log lines, test comments and Python
+docstrings can publish the same sensitive identifier. Machine fixture files
+under tests/fixtures and dotenv files are
 outside its prose scope. A line containing ``uid-guard: allow`` is an explicit
 same-line exception for documented synthetic values.
 """
@@ -30,6 +31,22 @@ GENERATED_OR_LOCAL_PARTS = {
     "playwright-report",
     "test-results",
 }
+SENSITIVE_PARTS = {"accounts", ".ssh", "secrets"}
+SENSITIVE_NAMES = {
+    "credentials",
+    "credentials.json",
+    "cookies",
+    "cookies.json",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_rsa",
+    "token",
+    "token.json",
+    "wallet",
+    "wallet.json",
+}
+SENSITIVE_SUFFIXES = {".key", ".p12", ".pem", ".pfx"}
 
 
 @dataclass(frozen=True)
@@ -66,7 +83,9 @@ def _is_inside_hex_token(line: str, start: int, end: int) -> bool:
 
 
 def _overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:
-    return any(start < span_end and end > span_start for span_start, span_end in spans)
+    return any(
+        start < span_end and end > span_start for span_start, span_end in spans
+    )
 
 
 def _is_compact_datetime(digits: str) -> bool:
@@ -135,19 +154,26 @@ def find_uid_like_numbers(
 
 def should_scan_path(path: Path) -> bool:
     parts = path.parts
-    if any(part in GENERATED_OR_LOCAL_PARTS for part in parts):
+    if any(
+        part in GENERATED_OR_LOCAL_PARTS or part in SENSITIVE_PARTS for part in parts
+    ):
         return False
     if len(parts) >= 2 and parts[0] == "tests" and parts[1] == "fixtures":
         return False
     name = path.name
     if name.startswith(".env") and name != ".env.example":
         return False
+    sensitive_name = (
+        name.lower() in SENSITIVE_NAMES or path.stem.lower() in SENSITIVE_NAMES
+    )
+    if sensitive_name or path.suffix.lower() in SENSITIVE_SUFFIXES:
+        return False
     return True
 
 
-def _tracked_files(root: Path) -> list[Path]:
+def _unignored_files(root: Path) -> list[Path]:
     result = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         cwd=root,
         check=True,
         capture_output=True,
@@ -161,7 +187,7 @@ def _tracked_files(root: Path) -> list[Path]:
 
 def scan_repository(root: Path) -> list[Finding]:
     findings: list[Finding] = []
-    for relative_path in _tracked_files(root):
+    for relative_path in _unignored_files(root):
         if not should_scan_path(relative_path):
             continue
         path = root / relative_path
