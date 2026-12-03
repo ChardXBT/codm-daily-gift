@@ -409,7 +409,7 @@ class RunLockStateTests(unittest.TestCase):
     def test_old_lock_files_load(self):
         legacy = FIXTURES / "run-lock-legacy.json"
         current = FIXTURES / "run-lock.json"
-        alive = (bot.ProcessState.ALIVE, 134070000000000000)
+        alive = (bot.ProcessState.ALIVE, 134070000000000000)  # uid-guard: allow Windows FILETIME fixture
         cases = [
             (legacy, alive, 0, LockState.UNVERIFIED_LIVE),
             (legacy, alive, bot.LOCK_UNVERIFIED_MAX_AGE_SECONDS + 60, LockState.UNVERIFIED_EXPIRED),
