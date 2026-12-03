@@ -27,6 +27,7 @@ class UidLengthDocsTests(unittest.TestCase):
             "removes non-digit characters",
             "no `maxlength` or `pattern` attribute",
             "does not state a fixed digit count",
+            "localized Spanish, German and French copies still say approximately 20 digits",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, evidence)
