@@ -5,7 +5,7 @@ description: Claim free Call of Duty Mobile (Global / Activision) rewards for a 
 
 # CODM Auto Claim
 
-You need the **user-provided UID**: the in-game Player ID under Profile > BASIC, usually 16–19 digits.
+You need the **user-provided UID**: the in-game Player ID under Profile > BASIC. Treat it as an exact numeric string with no officially documented fixed length; copy every digit exactly, and do not reject or reformat a UID because of its length (see `docs/uid-length.md`).
 No login or password is ever needed.
 
 - Never guess a UID, and never put a real one into public files, logs or commits.
