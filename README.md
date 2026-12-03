@@ -138,3 +138,10 @@ is logged as `at unknown`. Both used to carry the Supervisor's retry token.
 ## License
 
 [MIT](LICENSE)
+## Safety controls
+
+The official daily-gift flow uses a durable submit latch and an operation receipt. The receipt is written before the claim click and stores only a request fingerprint. A post-submit timeout keeps the receipt and requires reconciliation before any later action.
+
+Set `CODM_DRY_RUN=1` to load and inspect the official flow without opening the claim dialog or submitting a claim. A persisted provider cooldown blocks browser work until its deadline. CAPTCHA, session expiry, account restriction, rate limits, ambiguous results, and redemption-code flows stop with a human-required error.
+
+The repository does not automate CAPTCHA solving, stealth browser behavior, identity rotation, private endpoints, or redemption-code submission.

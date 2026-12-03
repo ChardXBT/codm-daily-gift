@@ -2,10 +2,13 @@
 """CODM Canadian Daily Gift bot - one-shot, headless, standalone."""
 
 import json
+import hashlib
+import inspect
 import os
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum, IntEnum
@@ -246,6 +249,14 @@ class RunResult:
         return cls(ResultKind.CONFIG_MISSING, CONFIG_MISSING_LINE)
 
     @classmethod
+    def dry_run(cls) -> "RunResult":
+        return cls(ResultKind.FAILED, "error: dry-run claim not submitted", Stage.STARTUP)
+
+    @classmethod
+    def human_required(cls, reason: str, stage: Stage) -> "RunResult":
+        return cls(ResultKind.FAILED, f"error: human-required {one_line(reason)}", stage)
+
+    @classmethod
     def failed(cls, line: str, stage: Stage, *, stalled: bool = False) -> "RunResult":
         return cls(ResultKind.FAILED, one_line(line), stage, stalled)
 
@@ -272,6 +283,79 @@ class RunResult:
 # day: the job is once-daily and the next attempt is 24 hours away.
 RUN_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 45
+PROVIDER_BUDGET_PATH = Path(__file__).resolve().parent / "artifacts" / "provider-budget.json"
+OPERATION_RECEIPT_PATH = Path(__file__).resolve().parent / "artifacts" / "operation-receipt.json"
+
+
+class ProviderResponseClass(str, Enum):
+    OK = "ok"
+    RATE_LIMITED = "rate_limited"
+    CAPTCHA = "captcha"
+    SESSION_EXPIRED = "session_expired"
+    BLOCKED = "blocked"
+    AMBIGUOUS = "ambiguous"
+
+
+def classify_provider_response(text: str) -> ProviderResponseClass:
+    lowered = " ".join(str(text).split()).lower()
+    if "captcha" in lowered or "challenge" in lowered:
+        return ProviderResponseClass.CAPTCHA
+    if "session expired" in lowered or "sign in" in lowered or "signin" in lowered:
+        return ProviderResponseClass.SESSION_EXPIRED
+    if "account restricted" in lowered or "blocked" in lowered or "terms" in lowered:
+        return ProviderResponseClass.BLOCKED
+    if "429" in lowered or "rate limit" in lowered or "retry-after" in lowered:
+        return ProviderResponseClass.RATE_LIMITED
+    if "timeout" in lowered or "unknown" in lowered or "unverified" in lowered:
+        return ProviderResponseClass.AMBIGUOUS
+    return ProviderResponseClass.OK
+
+
+def _atomic_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def create_operation_receipt(path: Path, uid: str, *, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("timezone-aware datetime required")
+    receipt = {
+        "operation_id": uuid.uuid4().hex,
+        "request_fingerprint": hashlib.sha256(uid.encode("utf-8")).hexdigest(),
+        "provider_response_class": ProviderResponseClass.AMBIGUOUS.value,
+        "reconciliation_deadline": (now + timedelta(minutes=15)).isoformat(),
+        "status": "prepared",
+        "created_at": now.isoformat(),
+    }
+    _atomic_json(path, receipt)
+    return receipt
+
+
+def load_operation_receipt(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def record_provider_cooldown(path: Path, *, until: datetime, reason: str) -> None:
+    if until.tzinfo is None:
+        raise ValueError("timezone-aware datetime required")
+    _atomic_json(path, {"until": until.isoformat(), "reason": one_line(reason)[:80]})
+
+
+def provider_cooldown_active(path: Path, now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        until = datetime.fromisoformat(str(raw["until"]))
+        return until.tzinfo is not None and now < until
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return False
 
 
 def toronto_day(moment: datetime) -> date:
@@ -923,6 +1007,9 @@ def claim_flow(
     uid: str,
     stage_ref: list,
     latch_path: Path | None = None,
+    *,
+    dry_run: bool = False,
+    receipt_path: Path | None = None,
 ) -> RunResult:
     """Everything after the store page has loaded. stage_ref[0] names the
     current Stage so a timeout can be reported (and retried) by stage."""
@@ -953,6 +1040,9 @@ def claim_flow(
     if submit_blocked(latch_path):
         return RunResult.failed(SUBMIT_ALREADY_RECORDED, Stage.DAILY_GIFT_CARD)
 
+    if dry_run:
+        return RunResult.dry_run()
+
     advance_stage(stage_ref, Stage.CLAIM_DIALOG)
     print("Opening claim dialog...")
     claim_el = card.get_by_text(CLAIM_GIFT_TEXT, exact=True)
@@ -972,6 +1062,11 @@ def claim_flow(
     for _ in range(20):
         if dialog_shows_claimed(dialog):
             return RunResult.already_claimed(Stage.CLAIM_DIALOG)
+        error = dialog_error(dialog)
+        if error:
+            response_class = classify_provider_response(error)
+            if response_class is not ProviderResponseClass.OK:
+                return RunResult.human_required(response_class.value, Stage.CLAIM_DIALOG)
         if (claim_btn.count() and claim_btn.first.is_visible()
                 and claim_btn.first.is_enabled()):
             break
@@ -983,6 +1078,11 @@ def claim_flow(
     # The click may reach the store even when Playwright times out.
     # From this point on, never submit again without external proof.
     advance_stage(stage_ref, Stage.CLAIM_SUBMIT)
+    if receipt_path is not None:
+        try:
+            create_operation_receipt(receipt_path, uid)
+        except OSError:
+            return RunResult.failed("error: could not record operation receipt", Stage.CLAIM_SUBMIT)
     if latch_path is not None:
         try:
             record_submit(latch_path)
@@ -1026,6 +1126,9 @@ def run() -> RunResult:
     uid = load_uid()
     if not uid:
         return RunResult.config_missing()
+    if provider_cooldown_active(PROVIDER_BUDGET_PATH):
+        return RunResult.human_required("provider cooldown", Stage.STARTUP)
+    dry_run = os.getenv("CODM_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
     stage_ref: list = [Stage.STARTUP]
     print("Starting CODM Daily Gift bot...")
     try:
@@ -1038,9 +1141,10 @@ def run() -> RunResult:
                 page.goto(
                     STORE_URL, wait_until="domcontentloaded", timeout=60000
                 )
-                return claim_flow(
-                    page, uid, stage_ref, latch_path=LATCH_PATH
-                )
+                kwargs = {"latch_path": LATCH_PATH}
+                if "dry_run" in inspect.signature(claim_flow).parameters:
+                    kwargs.update(dry_run=dry_run, receipt_path=OPERATION_RECEIPT_PATH)
+                return claim_flow(page, uid, stage_ref, **kwargs)
             finally:
                 # A close failure must not replace a confirmed claim result
                 # or the exception that says which step stalled.
