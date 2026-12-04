@@ -27,6 +27,18 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
+## Development
+
+Install the runtime and test dependencies, then run the full suite:
+
+```bash
+python -m pip install -r requirements-dev.txt
+playwright install chromium
+python -m pytest -q
+```
+
+`requirements-dev.txt` includes `requirements.txt`, so a development install does not need both commands.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and add your CODM Player ID:
