@@ -15,6 +15,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot  # noqa: E402
@@ -154,6 +157,49 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(result.line, "error: ClaimTimeout at claim_submit")
         self.assertNotIn("TimeoutError", result.line)
+
+
+class SwallowedErrorTests(unittest.TestCase):
+    def test_visible_cards_do_not_swallow_playwright_errors(self):
+        cards = Mock()
+        cards.count.return_value = 1
+        item = Mock()
+        item.is_visible.side_effect = PlaywrightError("target closed")
+        cards.nth.return_value = item
+        with self.assertRaises(PlaywrightError):
+            bot._visible_cards(cards)
+
+    def test_dialog_text_poll_keeps_only_playwright_errors_transient(self):
+        dialog = Mock()
+        dialog.inner_text.side_effect = PlaywrightTimeoutError("still rendering")
+        self.assertFalse(bot.dialog_shows_claimed(dialog))
+        dialog.inner_text.side_effect = RuntimeError("programming bug")
+        with self.assertRaises(RuntimeError):
+            bot.dialog_shows_claimed(dialog)
+
+    def test_claim_confirmation_falls_back_only_for_playwright_card_errors(self):
+        dialog = Mock()
+        with (
+            patch.object(bot, "is_claimed", side_effect=PlaywrightError("card detached")),
+            patch.object(bot, "dialog_shows_claimed", return_value=True),
+        ):
+            self.assertTrue(bot.claim_confirmed(Mock(), dialog))
+        with (
+            patch.object(bot, "is_claimed", side_effect=RuntimeError("programming bug")),
+            patch.object(bot, "dialog_shows_claimed", return_value=True),
+        ):
+            with self.assertRaises(RuntimeError):
+                bot.claim_confirmed(Mock(), dialog)
+
+    def test_dialog_error_poll_keeps_only_playwright_errors_transient(self):
+        dialog = Mock()
+        prompt = Mock()
+        dialog.locator.return_value = prompt
+        prompt.count.side_effect = PlaywrightError("dialog rerendering")
+        self.assertIsNone(bot.dialog_error(dialog))
+        prompt.count.side_effect = RuntimeError("programming bug")
+        with self.assertRaises(RuntimeError):
+            bot.dialog_error(dialog)
 
 
 if __name__ == "__main__":

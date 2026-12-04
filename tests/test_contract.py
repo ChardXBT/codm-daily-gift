@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from playwright.sync_api import Error as PlaywrightError
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bot  # noqa: E402
@@ -166,14 +168,20 @@ class RunFailureTests(unittest.TestCase):
         def fake_claim(page, uid, stage_ref, latch_path=None):
             return bot.RunResult.claimed()
 
-        manager, _, _ = _playwright(close_error=RuntimeError("close failed"))
+        manager, _, _ = _playwright(close_error=PlaywrightError("close failed"))
         with (
             patch.object(bot, "sync_playwright", return_value=manager),
             patch.object(bot, "load_uid", return_value="123456"),
             patch.object(bot, "claim_flow", fake_claim),
+            patch("builtins.print") as printed,
         ):
             result = bot.run()
         self.assertEqual(result.line, "claimed successfully")
+        lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+        self.assertTrue(
+            any("browser close failed" in line and "Error" in line for line in lines),
+            lines,
+        )
 
     def test_a_launch_failure_is_a_logged_startup_error(self):
         manager, _, _ = _playwright(launch_error=RuntimeError("missing browser"))
@@ -434,6 +442,74 @@ class MainContractTests(unittest.TestCase):
             finally:
                 lock.release()
             self.assertFalse(path.exists())
+
+    def test_a_stale_lock_that_cannot_be_removed_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.lock"
+            path.write_text(json.dumps({"pid": 2_000_000_000}), encoding="utf-8")
+            real_unlink = Path.unlink
+
+            def fail_unlink(self, *args, **kwargs):
+                if self == path:
+                    raise PermissionError("denied")
+                return real_unlink(self, *args, **kwargs)
+
+            with (
+                patch.object(Path, "unlink", fail_unlink),
+                patch("builtins.print") as printed,
+            ):
+                self.assertFalse(bot.RunLock(path).acquire())
+            lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+            self.assertTrue(
+                any("stale run.lock" in line and "PermissionError" in line for line in lines),
+                lines,
+            )
+
+    def test_a_lock_age_stat_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.lock"
+            path.write_text(json.dumps({"pid": 123}), encoding="utf-8")
+            real_stat = Path.stat
+
+            def fail_stat(self, *args, **kwargs):
+                if self == path:
+                    raise PermissionError("denied")
+                return real_stat(self, *args, **kwargs)
+
+            with (
+                patch.object(Path, "stat", fail_stat),
+                patch("builtins.print") as printed,
+            ):
+                self.assertIsNone(bot.RunLock(path)._age_seconds())
+            lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+            self.assertTrue(
+                any("run.lock age" in line and "PermissionError" in line for line in lines),
+                lines,
+            )
+
+    def test_a_lock_release_unlink_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.lock"
+            lock = bot.RunLock(path)
+            self.assertTrue(lock.acquire())
+            real_unlink = Path.unlink
+
+            def fail_unlink(self, *args, **kwargs):
+                if self == path:
+                    raise PermissionError("denied")
+                return real_unlink(self, *args, **kwargs)
+
+            with (
+                patch.object(Path, "unlink", fail_unlink),
+                patch("builtins.print") as printed,
+            ):
+                lock.release()
+            self.assertTrue(path.exists())
+            lines = [" ".join(map(str, call.args)) for call in printed.call_args_list]
+            self.assertTrue(
+                any("run.lock release" in line and "PermissionError" in line for line in lines),
+                lines,
+            )
 
     def test_player_id_comes_from_the_repo_env_file(self):
         with tempfile.TemporaryDirectory() as directory:
