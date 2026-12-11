@@ -48,7 +48,7 @@ SUPERVISOR_FAILURE_PATTERNS = (
 SUPERVISOR_TRANSIENT_PATTERNS = (
     "Could not resolve host",
     "getaddrinfo failed",
-    "net::ERR_INTERNET_DISCONNECTED",
+    "net::ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|ADDRESS_UNREACHABLE|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|PROXY_CONNECTION_FAILED)(?![A-Z_])",
     "TimeoutError",
 )
 SUPERVISOR_ATTENTION_WORDS = (
@@ -104,8 +104,23 @@ class SupervisorContractTests(unittest.TestCase):
                 "getaddrinfo failed",
             ),
         )
-        self.assertEqual(set(bot.SUPERVISOR_TRANSIENT_MARKERS), set(SUPERVISOR_TRANSIENT_PATTERNS))
+        for marker in bot.SUPERVISOR_TRANSIENT_MARKERS:
+            self.assertEqual(supervisor_classification(marker), "transient_failed")
         self.assertEqual(bot.SUPERVISOR_ATTENTION_FRAGMENTS, SUPERVISOR_ATTENTION_WORDS)
+
+    def test_store_detail_cannot_trigger_a_supervisor_retry_after_submit(self):
+        for reason in ("CONNECTION_RESET", "NAME_NOT_RESOLVED", "network_changed",
+                       "TIMED_OUT", "PROXY_CONNECTION_FAILED", "CONNECTION_CLOSED"):
+            detail = "store reports net::ERR_" + reason
+            with self.subTest(reason=reason):
+                self.assertEqual(supervisor_classification(detail), "transient_failed")
+                self.assertEqual(bot.logged_store_error(detail, ""), bot.WITHHELD_STORE_DETAIL)
+                with self.assertRaises(ValueError):
+                    RunResult.failed("error: " + detail, Stage.CLAIM_VERIFICATION)
+        # Truncating a longer code can expose a token at the right boundary.
+        suffix = "net::ERR_CONNECTION_RESET"
+        boundary = "x" * (180 - len(suffix)) + suffix + "_OTHER"
+        self.assertEqual(bot.logged_store_error(boundary, ""), bot.WITHHELD_STORE_DETAIL)
 
     def test_exit_codes_are_fixed(self):
         self.assertEqual(

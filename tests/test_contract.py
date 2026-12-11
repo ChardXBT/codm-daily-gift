@@ -133,7 +133,7 @@ class RunFailureTests(unittest.TestCase):
             stage_ref[0] = "claim_submit"
             raise TimeoutError("click timed out")
 
-        manager, playwright, browser = _playwright()
+        manager, playwright, browser = _playwright(close_error=RuntimeError("cleanup failed"))
         with (
             patch.object(bot, "sync_playwright", return_value=manager),
             patch.object(bot, "load_uid", return_value="123456"),

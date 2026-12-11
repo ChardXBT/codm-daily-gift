@@ -5,6 +5,7 @@ import json
 import hashlib
 import inspect
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,9 +40,14 @@ LOCK_PATH = Path(__file__).resolve().parent / "artifacts" / "run.lock"
 # else is a failed run (exit 1), including strings that merely lack "error".
 # Must equal {CLAIMED_LINE, ALREADY_CLAIMED_LINE} below (checked at import).
 SUCCESS_RESULTS = frozenset({"already claimed", "claimed successfully"})
-# The Supervisor reads run.log with these substrings. A line that contains
-# one is retried instead of latched as a code failure. They are copied from
-# the job's transient_failure_patterns and must stay exact.
+# Only these literal markers can be emitted for a pre-submit failure.
+# After submission, guard against the full Supervisor network pattern.
+_SUPERVISOR_NETWORK_ERROR = re.compile(
+    r"net::ERR_(?:INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|"
+    r"NETWORK_CHANGED|NETWORK_IO_SUSPENDED|ADDRESS_UNREACHABLE|CONNECTION_TIMED_OUT|"
+    r"CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|PROXY_CONNECTION_FAILED)(?![A-Z_])",
+    re.IGNORECASE,
+)
 SUPERVISOR_TRANSIENT_MARKERS = (
     "TimeoutError",
     "net::ERR_INTERNET_DISCONNECTED",
@@ -175,7 +181,9 @@ def advance_stage(stage_ref: list, target: Stage) -> None:
 def _has_transient_marker(text: str) -> bool:
     # The Supervisor compiles its patterns with re.IGNORECASE.
     lowered = text.lower()
-    return any(marker.lower() in lowered for marker in SUPERVISOR_TRANSIENT_MARKERS)
+    return bool(_SUPERVISOR_NETWORK_ERROR.search(text)) or any(
+        marker.lower() in lowered for marker in SUPERVISOR_TRANSIENT_MARKERS
+    )
 
 
 class ResultKind(Enum):
@@ -901,7 +909,7 @@ def _attention_or_contract_fragment(text: str) -> bool:
     lowered = text.lower()
     if any(fragment in lowered for fragment in SUPERVISOR_ATTENTION_FRAGMENTS):
         return True
-    if any(marker.lower() in lowered for marker in SUPERVISOR_TRANSIENT_MARKERS):
+    if _has_transient_marker(text):
         return True
     contract_phrases = (
         "claimed successfully",
@@ -919,7 +927,8 @@ def logged_store_error(text: str, uid: str) -> str:
         collapsed = collapsed.replace(uid, "[redacted]")
     if not collapsed or _attention_or_contract_fragment(collapsed):
         return WITHHELD_STORE_DETAIL
-    return collapsed[:180]
+    excerpt = collapsed[:180]
+    return WITHHELD_STORE_DETAIL if _has_transient_marker(excerpt) else excerpt
 
 
 def is_success(result: RunResult) -> bool:
