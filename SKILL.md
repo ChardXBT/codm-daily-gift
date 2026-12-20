@@ -100,6 +100,22 @@ overwrite them for the next code and refresh the CAPTCHA again; never reuse an o
 5. If anything is unclear after that click, never click again. Tell the user to check their in-game mail.
    You can claim once per day. For hands-off daily claims, run `bot.py` from this repo on a scheduler.
 
+## Extra free gifts (UID only, no CAPTCHA)
+
+The store sometimes lists other free items next to the Daily Gift (for example
+**FREE BACKPACK + CHARM**, limit 1). `bot.py` claims them automatically after the
+Daily Gift (`freebies.py`, results in `extra-gifts.log`). By hand:
+
+1. After the player loads, an item is free only if its card shows **CLAIM GIFT**
+   where a price would be, and no price anywhere. Anything showing a price
+   (`C$...`) is paid: never click it.
+2. Click **CLAIM GIFT** on that card. The dialog must name the same item, show no
+   price and offer one **CLAIM GIFT** button. Anything asking for payment or
+   sign-in: close it.
+3. Click the dialog's claim button **once**. **GIFT CLAIMED** means success. The
+   dialog then shows a paid offer (**BUY FOR C$...**): do not click it; close the
+   dialog with its X.
+
 ## Region
 
 Activision codes don't work in Garena territories: Brunei, Cambodia, East Timor, Hong Kong, Indonesia,

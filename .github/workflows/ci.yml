@@ -6,6 +6,7 @@ on:
       - master
     paths-ignore:
       - run.log
+      - extra-gifts.log
   pull_request:
 
 permissions:

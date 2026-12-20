@@ -32,7 +32,7 @@ class WorkflowTests(unittest.TestCase):
     def test_log_only_pushes_are_excluded_from_master(self):
         triggers = block(self.source, "on")
         push = block(triggers, "push", 2)
-        self.assertEqual(block(push, "paths-ignore", 4).strip(), "- run.log")
+        self.assertEqual(block(push, "paths-ignore", 4).split(), ["-", "run.log", "-", "extra-gifts.log"])
         self.assertEqual(block(push, "branches", 4).strip(), "- master")
         self.assertRegex(triggers, r"(?m)^  pull_request:$")
         self.assertNotRegex(self.source, r"pull_request_target|schedule:|cron:")

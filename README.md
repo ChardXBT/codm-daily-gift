@@ -9,6 +9,10 @@ Automatically claims the free Daily Gift from the Canadian Call of Duty: Mobile 
 - Semantically finds the Daily Gift (not by position)
 - Detects already-claimed state
 - Verifies the result
+- Also claims any **extra free gifts** the store lists (for example a
+  one-time "FREE BACKPACK + CHARM"), only after the store's data and the
+  page both prove the item is free and unclaimed — see
+  [Extra free gifts](#extra-free-gifts)
 - UID stored locally in `.env`
 - Logs each run to `run.log` and pushes to GitHub
 
@@ -61,7 +65,9 @@ Find your Player ID in-game: **Player Profile > BASIC**.
 python bot.py
 ```
 
-One execution performs one Daily Gift attempt, logs the result, and exits. There is no built-in scheduler — use cron, Task Scheduler, or similar to run daily.
+One execution performs one Daily Gift attempt, logs the result, then checks
+the store for extra free gifts, and exits. There is no built-in scheduler —
+use cron, Task Scheduler, or similar to run daily.
 
 ## Output
 
@@ -86,7 +92,10 @@ Add UID UWU
 
 ## Log
 
-Each run appends a line to `run.log` with the UTC timestamp and result. The log is auto-committed and pushed to GitHub after every run.
+Each run appends a line to `run.log` with the UTC timestamp and the Daily
+Gift result, and a line to `extra-gifts.log` with the extra free gifts
+result. Both logs are auto-committed and pushed to GitHub after every run,
+in one commit that contains nothing else.
 
 Before forking or using your own repo, **clear the log**:
 
@@ -146,6 +155,51 @@ is logged as `at unknown`. Both used to carry the Supervisor's retry token.
 - Independent community project. Not affiliated with Activision, Call of Duty, or Coda Payments.
 - The bot uses a fresh headless browser each run — no persistent profile or stored cookies.
 - Users are responsible for their own Player ID and configuration.
+
+## Extra free gifts
+
+Besides the Daily Gift, the store sometimes lists other free items, usually
+limited to one per account and on offer for a few weeks (on 2026-12-20:
+"FREE BACKPACK + CHARM", 2026-12-18 to 2027-01-10). They do not refresh
+daily, so each is claimed once while it is on offer. `freebies.py` does this
+after the Daily Gift result is in `run.log`, in its own browser, so it can
+never change the Daily Gift result or the exit code.
+
+An item is claimed only when **all** of these agree:
+
+| Source | Must be true |
+| --- | --- |
+| Store data (`dynamicSkuInfo`, loaded for the validated player) | pricing scheme `FREEBIE`; price, price before tax and discount price exactly 0; no payment channel with a price; no loyalty points spent; not a variable price; buy URL is the store's `claim-freebie-reward` endpoint; status `ACTIVE`; in stock; a claim remaining; offer window open |
+| The item's tile and card | tile marked `FREEBIE` (or card class `sku-card--freebie`); price slot reads `CLAIM GIFT`; no price anywhere on the card; same title as the store data; no "Claimed" overlay |
+| The claim dialog | names the same item; no price; no buy, payment or sign-in words; exactly one enabled CLAIM button |
+| The network | the one claim request names this item with `pricingScheme=FREEBIE`; any other claim request, a second one, and every payment request (`initPayment`, `/payment`, `/checkout`) is aborted before it leaves the browser |
+
+Anything else — a disagreement, an unknown field, data for another player,
+an unexpected dialog — means the item is **not clicked** and the reason is
+logged. Only the dialog's claim button is clicked, once; after a claim the
+dialog shows a paid offer (`BUY FOR C$6.99`) that is never touched. The
+Daily Gift itself is left to the daily flow.
+
+After a claim, the store is loaded again: `claimed (store confirmed)` means
+the store's own data now shows the item claimed. A claim whose result is
+unclear is retried on a later store day (store days start 00:00 UTC), on
+at most three days without a confirmed claim; a click is never repeated on
+the same store day. If the history file cannot be read, that run clicks
+nothing and says so.
+The per-item history is in `artifacts/extra-gifts.json` (not committed).
+
+`extra-gifts.log` lines look like:
+
+```
+2026-12-20 12:38:52 UTC - extra gifts: FREE BACKPACK + CHARM: claimed (store confirmed)
+2026-12-21 05:10:44 UTC - extra gifts: FREE BACKPACK + CHARM: already claimed
+2026-12-22 05:09:13 UTC - extra gifts: none on offer
+```
+
+A line containing `attention:` means the page showed something that looked
+free but the store data did not agree, so nothing was clicked; check it by
+hand. Set `CODM_EXTRA_GIFTS=0` to turn the pass off. `CODM_DRY_RUN=1` runs
+every check and clicks nothing.
 
 ## License
 

@@ -20,6 +20,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+import freebies
+
 STORE_URL = "https://store.callofdutymobile.com/en-ca/codm"
 DAILY_GIFT_HEADING = "DAILY GIFT"
 CLAIM_GIFT_TEXT = "CLAIM GIFT"
@@ -33,6 +35,10 @@ CLAIM_DIALOG = ".freebie-redeem-modal:has([data-testid='freebie-redeem-modal'])"
 # claim state; the Claimed overlay can arrive a second or more later.
 CLAIM_STATE_SETTLE_MS = 8000
 LOG_FILE = Path(__file__).resolve().parent / "run.log"
+# Results of the extra free gifts pass (freebies.py). Kept apart from
+# run.log, which the Supervisor reads for the Daily Gift only.
+EXTRA_LOG_NAME = "extra-gifts.log"
+EXTRA_LEDGER_PATH = Path(__file__).resolve().parent / "artifacts" / "extra-gifts.json"
 ENV_PATH = Path(__file__).resolve().parent / ".env"
 LATCH_PATH = Path(__file__).resolve().parent / "artifacts" / "submit-latch.json"
 LOCK_PATH = Path(__file__).resolve().parent / "artifacts" / "run.lock"
@@ -457,8 +463,13 @@ def _git(repo: Path, args: list[str], timeout: int, *, check: bool) -> subproces
     )
 
 
+def _log_names() -> tuple[str, ...]:
+    """The files a log commit may contain: run.log and extra-gifts.log."""
+    return (LOG_FILE.name, EXTRA_LOG_NAME)
+
+
 def _unpushed_log_only(repo: Path) -> bool:
-    """True when every unpublished commit touches only run.log."""
+    """True when every unpublished commit touches only the log files."""
     count = _git(
         repo, ["rev-list", "--count", "@{upstream}..HEAD"], 10, check=False
     )
@@ -471,14 +482,14 @@ def _unpushed_log_only(repo: Path) -> bool:
         return False
     files = [line.strip().replace("\\", "/") for line in names.stdout.splitlines()]
     files = [line for line in files if line]
-    return files == [LOG_FILE.name]
+    return bool(files) and set(files) <= set(_log_names())
 
 
 def git_push_log() -> None:
-    """Commit and push run.log only.
+    """Commit and push run.log and extra-gifts.log only.
 
     `git commit` with no pathspec would publish whatever else is staged,
-    including a force-added env file. The commit is limited to the log,
+    including a force-added env file. The commit is limited to the logs,
     and it is made from the repo that owns the log even if the process
     was started elsewhere. The push is skipped when any unpublished
     commit touches another file, because that push would publish it too.
@@ -486,9 +497,27 @@ def git_push_log() -> None:
     repo = LOG_FILE.resolve().parent
     step = "diff"
     try:
+        names = [LOG_FILE.name]
+        if (repo / EXTRA_LOG_NAME).is_file():
+            tracked = _git(
+                repo,
+                ["ls-files", "--error-unmatch", "--", EXTRA_LOG_NAME],
+                10,
+                check=False,
+            )
+            if tracked.returncode != 0:
+                # First extra-gifts line: track the file, and only it. If
+                # git refuses (an ignore rule, say), run.log still goes out.
+                added = _git(repo, ["add", "--", EXTRA_LOG_NAME], 10, check=False)
+                if added.returncode != 0:
+                    print(f"extra-gifts.log not published: git add exit {added.returncode}")
+                else:
+                    names.append(EXTRA_LOG_NAME)
+            else:
+                names.append(EXTRA_LOG_NAME)
         diff = _git(
             repo,
-            ["diff", "--quiet", "HEAD", "--", LOG_FILE.name],
+            ["diff", "--quiet", "HEAD", "--", *names],
             10,
             check=False,
         )
@@ -497,7 +526,7 @@ def git_push_log() -> None:
             ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
             _git(
                 repo,
-                ["commit", "--only", "-m", f"log: {ts}", "--", LOG_FILE.name],
+                ["commit", "--only", "-m", f"log: {ts}", "--", *names],
                 10,
                 check=True,
             )
@@ -1214,6 +1243,46 @@ def startup_line() -> str:
     )
 
 
+def extra_gifts_enabled() -> bool:
+    """On unless CODM_EXTRA_GIFTS is 0/false/no/off."""
+    value = os.getenv("CODM_EXTRA_GIFTS", "1").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
+def run_extra_gifts_pass(uid: str) -> None:
+    """Claim the store's other free gifts (freebies.py). Never raises.
+
+    Runs after the Daily Gift line is in run.log, so nothing here can
+    change the Daily Gift result or the exit code. One line goes to
+    extra-gifts.log, which git_push_log publishes with run.log.
+    """
+    if not uid:
+        return
+    if not extra_gifts_enabled():
+        print("extra gifts: disabled by CODM_EXTRA_GIFTS")
+        return
+    extra_log = LOG_FILE.resolve().parent / EXTRA_LOG_NAME
+    try:
+        if provider_cooldown_active(PROVIDER_BUDGET_PATH):
+            line = "extra gifts: check skipped (provider cooldown)"
+        else:
+            print("Checking extra free gifts...")
+            dry_run = os.getenv("CODM_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
+            report = freebies.run_extra_gifts(
+                uid, ledger_path=EXTRA_LEDGER_PATH, dry_run=dry_run
+            )
+            line = report.line
+    except Exception as exc:
+        line = f"extra gifts: check failed (unexpected {type(exc).__name__})"
+    if len(uid) >= 4:
+        line = line.replace(uid, "[redacted]")
+    try:
+        freebies.append_log(extra_log, line)
+        print(freebies.one_line(line))
+    except Exception as exc:
+        log_diagnostic("extra-gifts.log write failed", exc)
+
+
 def main() -> None:
     print(startup_line())
     lock = RunLock(LOCK_PATH)
@@ -1239,6 +1308,16 @@ def main() -> None:
                 print("PASS check inboxie UWU")
         code = result.exit_code
         log_result(result.line)
+        # After a CAPTCHA, rate limit or block the store wants a human:
+        # loading it again for extra gifts would only add pressure.
+        if (
+            result.kind is not ResultKind.CONFIG_MISSING
+            and not result.line.startswith("error: human-required")
+        ):
+            try:
+                run_extra_gifts_pass(load_uid())
+            except Exception as exc:
+                log_diagnostic("extra gifts pass failed", exc)
         git_push_log()
     finally:
         lock.release()

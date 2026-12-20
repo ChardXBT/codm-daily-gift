@@ -7,6 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+
+# main() runs the extra free gifts pass, which opens its own browser. Keep
+# it off here even when this file runs without pytest's conftest.py.
+os.environ["CODM_EXTRA_GIFTS"] = "0"
 import re
 import subprocess
 import sys
